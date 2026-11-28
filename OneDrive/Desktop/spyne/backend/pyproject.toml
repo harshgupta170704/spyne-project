@@ -1,0 +1,32 @@
+[project]
+name = "spyne-whatsapp-dent-bot"
+version = "0.1.0"
+description = "Spyne WhatsApp Car Dent-Repair Bot backend with Meta Cloud API webhook, multi-provider AI image restoration, and web simulator APIs."
+requires-python = ">=3.12"
+dependencies = [
+    "aiosqlite>=0.20.0",
+    "fastapi>=0.115.0",
+    "google-genai>=1.0.0",
+    "httpx>=0.28.0",
+    "numpy>=2.1.0",
+    "openai>=1.60.0",
+    "pillow>=11.0.0",
+    "pydantic-settings>=2.6.0",
+    "python-multipart>=0.0.17",
+    "uvicorn[standard]>=0.32.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
