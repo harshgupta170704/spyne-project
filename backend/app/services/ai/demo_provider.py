@@ -2,6 +2,7 @@
    HSV-aware damage detection, dominant-color paint restoration, and multi-scale diffusion inpainting.
    Significantly enhanced for heavy rust/oxidation cases (vintage cars, severely damaged panels)."""
 
+import asyncio
 from io import BytesIO
 from pathlib import Path
 
@@ -90,12 +91,13 @@ SAMPLE_DEFINITIONS = [
 
 def _rgb_to_hsv(arr: np.ndarray) -> np.ndarray:
     """Vectorised RGB→HSV. arr shape (..., 3) uint8→float; returns H[0-360], S[0-1], V[0-1]."""
-    r, g, b = arr[..., 0] / 255.0, arr[..., 1] / 255.0, arr[..., 2] / 255.0
+    norm = arr.astype(np.float32) / np.float32(255.0)  # float32 halves peak memory vs float64
+    r, g, b = norm[..., 0], norm[..., 1], norm[..., 2]
     maxc = np.maximum(np.maximum(r, g), b)
     minc = np.minimum(np.minimum(r, g), b)
     delta = maxc - minc
     v = maxc
-    s = np.where(maxc > 0, delta / maxc, 0.0)
+    s = np.where(maxc > 0, delta / np.where(maxc > 0, maxc, 1), 0.0)
     h = np.zeros_like(r)
     mask_r = (maxc == r) & (delta > 0)
     mask_g = (maxc == g) & (delta > 0)
@@ -107,43 +109,37 @@ def _rgb_to_hsv(arr: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# Enhanced damage detection (much more aggressive for severe rust)
+# Conservative automatic damage detection
 # ---------------------------------------------------------------------------
 
+# Above this fraction of the frame, colour-based detection is matching paint, road or sky rather
+# than damage (e.g. a red/orange car), so the auto mask is discarded instead of smearing the photo.
+MAX_AUTO_COVERAGE = 0.30
+
+
 def _detect_damage_mask(arr: np.ndarray) -> np.ndarray:
-    """Return boolean mask of damaged pixels — enhanced for heavy rust/oxidation classic cars."""
+    """Return a boolean mask of clearly rust-coloured damage.
+
+    Grey/white/dark rules were removed: they matched silver paint, asphalt, tyres, windows and
+    shadows, so most of every photo got repainted. Dents and scratches on normal paint are not
+    detectable from colour alone; users mark those with the brush (Mark & Fill) instead.
+    """
     hsv = _rgb_to_hsv(arr)
     h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
-    r, g, b = arr[..., 0].astype(float), arr[..., 1].astype(float), arr[..., 2].astype(float)
 
-    # --- Rust / heavy oxidation (orange-brown, red-brown) ---
-    rust_warm = (h >= 5) & (h <= 45) & (s > 0.20) & (v < 0.80)
-    # Reddish rust (sometimes H wraps to 350-360 / 0-10)
-    rust_red = ((h >= 350) | (h <= 10)) & (s > 0.25) & (v > 0.15) & (v < 0.75)
+    # Orange-brown rust and red-brown oxidation (hue wraps around 0/360).
+    rust_warm = (h >= 8) & (h <= 40) & (s > 0.35) & (v > 0.12) & (v < 0.75)
+    rust_red = ((h >= 352) | (h <= 8)) & (s > 0.40) & (v > 0.12) & (v < 0.60)
+    combined = Image.fromarray((rust_warm | rust_red).astype(np.uint8) * 255)
 
-    # --- Peeling / flaking paint: mid-low saturation patches ---
-    peeling = (s < 0.22) & (v > 0.20) & (v < 0.70) & (r > g) & (r > b)
+    # Opening drops isolated specks; closing then joins nearby rust patches.
+    cleaned = combined.filter(ImageFilter.MinFilter(3)).filter(ImageFilter.MaxFilter(3))
+    closed = cleaned.filter(ImageFilter.MaxFilter(7)).filter(ImageFilter.MinFilter(7))
+    mask = np.asarray(closed) > 127
 
-    # --- Bare metal / primer grey ---
-    bare_metal = (s < 0.14) & (v > 0.15) & (v < 0.65)
-
-    # --- White paint transfer / chalk scratches ---
-    white_scratch = (s < 0.10) & (v > 0.80) & ((r + g + b) > 580)
-
-    # --- Heavy oxidation (chalky, faded surface) ---
-    oxidation = (s < 0.22) & (v > 0.40) & (v < 0.82) & (r > 130)
-
-    # --- Dark dents / shadow crevices ---
-    dark_dent = (v < 0.20) & (s < 0.40)
-
-    combined = rust_warm | rust_red | peeling | bare_metal | white_scratch | oxidation | dark_dent
-
-    # Morphological closing: fill in small gaps within damage regions
-    combined_img = Image.fromarray(combined.astype(np.uint8) * 255)
-    closed = combined_img.filter(ImageFilter.MaxFilter(size=11))
-    closed = Image.fromarray(np.asarray(closed)).filter(ImageFilter.MinFilter(size=5))
-
-    return np.asarray(closed) > 127
+    if mask.mean() > MAX_AUTO_COVERAGE:
+        return np.zeros_like(mask)
+    return mask
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +278,90 @@ def _post_process_repaired(img_pil: Image.Image, mode: RepairMode) -> Image.Imag
 
 
 # ---------------------------------------------------------------------------
+# Shared local restoration pipeline (used by every provider without generative editing)
+# ---------------------------------------------------------------------------
+
+# Restoration runs at this working size, so memory stays far below the 512 MB free-host limit
+# even for 12+ MP phone photos. Repaired patches are then blended into the full-res photo.
+WORK_MAX_SIDE = 1024
+
+
+def restore_locally(
+    image_bytes: bytes,
+    mode: RepairMode,
+    mask_bytes: bytes | None = None,
+    *,
+    restrict_auto_to_brush: bool = False,
+    quality: int = 93,
+) -> tuple[bytes, dict]:
+    """Detect and repaint damage at a bounded working resolution; return full-size JPEG bytes and stats.
+
+    With a user brush mask, the brushed area is always repaired, plus auto-detected damage
+    (only near the brush when ``restrict_auto_to_brush`` is set).
+    """
+    with Image.open(BytesIO(image_bytes)) as img:
+        full = img.convert("RGB")
+    full_w, full_h = full.size
+    scale = min(1.0, WORK_MAX_SIDE / max(full_w, full_h))
+    work = (
+        full.resize((max(1, round(full_w * scale)), max(1, round(full_h * scale))), Image.Resampling.LANCZOS)
+        if scale < 1.0
+        else full
+    )
+    arr = np.asarray(work, dtype=np.uint8)
+
+    auto_mask = _detect_damage_mask(arr)
+    fill_mask = auto_mask
+    used_explicit_mask = False
+    if mask_bytes:
+        with Image.open(BytesIO(mask_bytes)) as m_img:
+            alpha_arr = np.asarray(m_img.convert("RGBA").resize(work.size, Image.Resampling.NEAREST))[:, :, 3]
+        brush = alpha_arr < 128
+        if np.any(brush):
+            used_explicit_mask = True
+            if restrict_auto_to_brush:
+                ys, xs = np.where(brush)
+                pad = max(12, int(max(ys.max() - ys.min(), xs.max() - xs.min()) * 0.3))
+                y1, y2 = max(0, int(ys.min()) - pad), min(arr.shape[0], int(ys.max()) + pad + 1)
+                x1, x2 = max(0, int(xs.min()) - pad), min(arr.shape[1], int(xs.max()) + pad + 1)
+                nearby_auto = np.zeros_like(auto_mask)
+                nearby_auto[y1:y2, x1:x2] = auto_mask[y1:y2, x1:x2]
+                fill_mask = brush | nearby_auto
+            else:
+                fill_mask = brush | auto_mask
+
+    coverage = float(fill_mask.mean())
+    dominant_color: np.ndarray | None = None
+
+    if coverage < 0.005 and not used_explicit_mask:
+        out = full
+    else:
+        dominant_color = _get_dominant_paint_color(arr, fill_mask)
+        repaired = Image.fromarray(_apply_paint_restoration(arr, fill_mask, dominant_color))
+        if scale < 1.0:
+            # Blend upscaled repairs into the full-res original so undamaged areas keep full detail.
+            repaired_full = repaired.resize((full_w, full_h), Image.Resampling.LANCZOS)
+            blend = (
+                Image.fromarray(fill_mask.astype(np.uint8) * 255)
+                .resize((full_w, full_h), Image.Resampling.BILINEAR)
+                .filter(ImageFilter.GaussianBlur(radius=max(8.0, min(full_w, full_h) * 0.018)))
+            )
+            out = Image.composite(repaired_full, full, blend)
+        else:
+            out = repaired
+
+    out = _post_process_repaired(out, mode)
+    buf = BytesIO()
+    out.save(buf, format="JPEG", quality=quality, optimize=True)
+    stats = {
+        "coverage": coverage,
+        "used_explicit_mask": used_explicit_mask,
+        "dominant_color": dominant_color,
+    }
+    return buf.getvalue(), stats
+
+
+# ---------------------------------------------------------------------------
 # Provider class
 # ---------------------------------------------------------------------------
 
@@ -321,43 +401,18 @@ class DemoRepairProvider(AIRepairProvider):
         """Visually convincing dent/rust/scratch removal via HSV detection + paint diffusion."""
         with Image.open(BytesIO(image_bytes)) as img:
             orig_size = img.size
-            rgb = img.convert("RGB")
 
-        arr = np.asarray(rgb, dtype=np.uint8)
+        repaired_jpeg, stats = restore_locally(
+            image_bytes, mode, mask_bytes, restrict_auto_to_brush=True, quality=95
+        )
+        used_explicit_mask = stats["used_explicit_mask"]
+        damage_coverage = stats["coverage"]
+        dominant_color = stats["dominant_color"]
 
-        # --- Determine fill mask ---
-        used_explicit_mask = False
-        if mask_bytes:
-            with Image.open(BytesIO(mask_bytes)) as m_img:
-                alpha_arr = np.asarray(m_img.convert("RGBA").resize(orig_size, Image.Resampling.NEAREST))[:, :, 3]
-            fill_mask = alpha_arr < 128
-            if np.any(fill_mask):
-                used_explicit_mask = True
-                auto_mask = _detect_damage_mask(arr)
-                ys, xs = np.where(fill_mask)
-                pad = max(40, int(max(ys.max() - ys.min(), xs.max() - xs.min()) * 0.3))
-                y1b = max(0, int(ys.min()) - pad)
-                y2b = min(arr.shape[0], int(ys.max()) + pad + 1)
-                x1b = max(0, int(xs.min()) - pad)
-                x2b = min(arr.shape[1], int(xs.max()) + pad + 1)
-                restricted_auto = np.zeros_like(auto_mask)
-                restricted_auto[y1b:y2b, x1b:x2b] = auto_mask[y1b:y2b, x1b:x2b]
-                fill_mask = fill_mask | restricted_auto
-            else:
-                fill_mask = _detect_damage_mask(arr)
-        else:
-            fill_mask = _detect_damage_mask(arr)
-
-        damage_coverage = fill_mask.sum() / fill_mask.size
-
-        if damage_coverage < 0.005:
-            out_img = _post_process_repaired(rgb, mode)
+        if dominant_color is None:
             severity = "minor"
             detail = "No major structural damage detected. Surface polish and clear-coat simulation applied."
         else:
-            dominant_color = _get_dominant_paint_color(arr, fill_mask)
-            repaired_arr = _apply_paint_restoration(arr, fill_mask, dominant_color)
-            out_img = _post_process_repaired(Image.fromarray(repaired_arr), mode)
             severity = "severe" if damage_coverage > 0.25 else ("moderate" if damage_coverage > 0.08 else "minor")
             pct = int(damage_coverage * 100)
             detail = (
@@ -367,9 +422,7 @@ class DemoRepairProvider(AIRepairProvider):
                 f"scratch regions inpainted via multi-scale harmonic diffusion."
             )
 
-        buf = BytesIO()
-        out_img.save(buf, format="JPEG", quality=95, optimize=True)
-        final_bytes = match_output_dimensions(buf.getvalue(), orig_size)
+        final_bytes = match_output_dimensions(repaired_jpeg, orig_size)
 
         report = DamageReport(
             vehicle_summary="Custom uploaded vehicle (AI Vision + Paint Restoration Engine)",
@@ -421,4 +474,4 @@ class DemoRepairProvider(AIRepairProvider):
                         provider_name=self.name,
                     )
 
-        return self._apply_local_demo_repair(image_bytes, mode, caption, mask_bytes)
+        return await asyncio.to_thread(self._apply_local_demo_repair, image_bytes, mode, caption, mask_bytes)

@@ -13,6 +13,7 @@ from PIL import Image
 from app.config import Settings
 from app.schemas import DamageReport, DamageZone, RepairMode
 from app.services.ai.base import AIRepairProvider, RepairResult, build_inspection_prompt
+from app.services.ai.demo_provider import restore_locally
 from app.services.image_utils import match_output_dimensions, resize_for_ai_edit
 
 logger = logging.getLogger(__name__)
@@ -171,42 +172,9 @@ class QwenRepairProvider(AIRepairProvider):
         # 2. Qwen-VL damage analysis (runs first so report is ready)
         damage_report = await self._inspect_damage_qwen(client, prepared_jpg, caption)
 
-        # 3. Local HSV paint restoration (Qwen doesn't have image-editing API)
-        #    Import here to avoid circular deps at module level
-        from app.services.ai.demo_provider import (
-            _detect_damage_mask,
-            _get_dominant_paint_color,
-            _apply_paint_restoration,
-            _post_process_repaired,
-        )
-        import numpy as np
-
-        with Image.open(BytesIO(image_bytes)) as img:
-            rgb = img.convert("RGB")
-        arr = np.asarray(rgb, dtype=np.uint8)
-
-        # Honour user brush mask if provided
-        fill_mask = None
-        if mask_bytes:
-            with Image.open(BytesIO(mask_bytes)) as m_img:
-                alpha_arr = np.asarray(
-                    m_img.convert("RGBA").resize(orig_size, Image.Resampling.NEAREST)
-                )[:, :, 3]
-            brush_mask = alpha_arr < 128
-            if np.any(brush_mask):
-                auto = _detect_damage_mask(arr)
-                fill_mask = brush_mask | auto
-
-        if fill_mask is None:
-            fill_mask = _detect_damage_mask(arr)
-
-        dominant_color = _get_dominant_paint_color(arr, fill_mask)
-        repaired_arr = _apply_paint_restoration(arr, fill_mask, dominant_color)
-        out_img = _post_process_repaired(Image.fromarray(repaired_arr), mode)
-
-        buf = BytesIO()
-        out_img.save(buf, format="JPEG", quality=93, optimize=True)
-        final_bytes = match_output_dimensions(buf.getvalue(), orig_size)
+        # 3. Local paint restoration (Qwen has no image-editing API), honouring any brush mask
+        repaired_jpeg, _ = await asyncio.to_thread(restore_locally, image_bytes, mode, mask_bytes)
+        final_bytes = match_output_dimensions(repaired_jpeg, orig_size)
 
         return RepairResult(
             repaired_bytes=final_bytes,

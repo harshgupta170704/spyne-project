@@ -1,19 +1,20 @@
 """NVIDIA Nemotron provider supporting both OpenRouter (nemotron-3.5-super-vl:free + Web Search)
 and NVIDIA NIM direct API, paired with local HSV paint restoration."""
 
+import asyncio
 import base64
 import json
 import logging
 from io import BytesIO
 from typing import Any
 
-import numpy as np
 from openai import AsyncOpenAI
 from PIL import Image
 
 from app.config import Settings
 from app.schemas import DamageReport, DamageZone, RepairMode
 from app.services.ai.base import AIRepairProvider, RepairResult
+from app.services.ai.demo_provider import restore_locally
 from app.services.image_utils import match_output_dimensions, resize_for_ai_edit
 
 logger = logging.getLogger(__name__)
@@ -300,36 +301,8 @@ class NemotronRepairProvider(AIRepairProvider):
         if search_note:
             damage_report.repair_notes = f"{damage_report.repair_notes}\n\nWeb-Grounded Benchmark: {search_note}".strip()
 
-        from app.services.ai.demo_provider import (
-            _apply_paint_restoration,
-            _detect_damage_mask,
-            _get_dominant_paint_color,
-            _post_process_repaired,
-        )
-
-        with Image.open(BytesIO(image_bytes)) as img_rgb:
-            arr = np.asarray(img_rgb.convert("RGB"), dtype=np.uint8)
-
-        fill_mask = None
-        if mask_bytes:
-            with Image.open(BytesIO(mask_bytes)) as m_img:
-                alpha_arr = np.asarray(
-                    m_img.convert("RGBA").resize(orig_size, Image.Resampling.NEAREST)
-                )[:, :, 3]
-            brush_mask = alpha_arr < 128
-            if np.any(brush_mask):
-                fill_mask = brush_mask | _detect_damage_mask(arr)
-
-        if fill_mask is None:
-            fill_mask = _detect_damage_mask(arr)
-
-        dominant_color = _get_dominant_paint_color(arr, fill_mask)
-        repaired_arr = _apply_paint_restoration(arr, fill_mask, dominant_color)
-        out_img = _post_process_repaired(Image.fromarray(repaired_arr), mode)
-
-        buf = BytesIO()
-        out_img.save(buf, format="JPEG", quality=95, optimize=True)
-        final_bytes = match_output_dimensions(buf.getvalue(), orig_size)
+        repaired_jpeg, _ = await asyncio.to_thread(restore_locally, image_bytes, mode, mask_bytes, quality=95)
+        final_bytes = match_output_dimensions(repaired_jpeg, orig_size)
 
         return RepairResult(
             repaired_bytes=final_bytes,

@@ -19,6 +19,7 @@ from app.services.ai.base import (
     build_inspection_prompt,
     build_repair_prompt,
 )
+from app.services.ai.demo_provider import restore_locally
 from app.services.image_utils import match_output_dimensions, resize_for_ai_edit
 
 logger = logging.getLogger(__name__)
@@ -114,34 +115,7 @@ class GeminiRepairProvider(AIRepairProvider):
             repaired_bytes = None
 
         if not repaired_bytes:
-            from app.services.ai.demo_provider import (
-                _apply_paint_restoration,
-                _detect_damage_mask,
-                _get_dominant_paint_color,
-                _post_process_repaired,
-            )
-
-            with Image.open(BytesIO(image_bytes)) as img_rgb:
-                arr = np.asarray(img_rgb.convert("RGB"), dtype=np.uint8)
-
-            fill_mask = None
-            if mask_bytes:
-                with Image.open(BytesIO(mask_bytes)) as m_img:
-                    alpha_arr = np.asarray(
-                        m_img.convert("RGBA").resize(orig_size, Image.Resampling.NEAREST)
-                    )[:, :, 3]
-                brush_mask = alpha_arr < 128
-                if np.any(brush_mask):
-                    fill_mask = brush_mask | _detect_damage_mask(arr)
-            if fill_mask is None:
-                fill_mask = _detect_damage_mask(arr)
-
-            dominant = _get_dominant_paint_color(arr, fill_mask)
-            repaired_arr = _apply_paint_restoration(arr, fill_mask, dominant)
-            out_img = _post_process_repaired(Image.fromarray(repaired_arr), mode)
-            buf = BytesIO()
-            out_img.save(buf, format="JPEG", quality=93, optimize=True)
-            repaired_bytes = buf.getvalue()
+            repaired_bytes, _ = restore_locally(image_bytes, mode, mask_bytes)
 
         final_bytes = match_output_dimensions(repaired_bytes, orig_size)
         return RepairResult(

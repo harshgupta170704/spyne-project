@@ -31,7 +31,8 @@ def validate_and_normalize_image(
     if len(raw_bytes) > max_bytes:
         raise ImageValidationError(f"Image exceeds maximum allowed size of {max_bytes // (1024 * 1024)} MB.")
 
-    Image.MAX_IMAGE_PIXELS = max_dimension * max_dimension * 2
+    # Large phone photos (up to ~50 MP) are accepted; they are downscaled to max_dimension right after opening.
+    Image.MAX_IMAGE_PIXELS = max(max_dimension * max_dimension * 2, 50_000_000)
     try:
         with Image.open(BytesIO(raw_bytes)) as img:
             fmt = (img.format or "").upper()
