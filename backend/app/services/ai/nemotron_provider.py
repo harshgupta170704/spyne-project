@@ -40,6 +40,37 @@ def _normalize_hours(raw: Any) -> str:
     return text or "3 - 5 hours"
 
 
+_QUOTA_MARKERS = ("429", "quota", "rate_limit", "rate limit", "daily", "insufficient", "402")
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    """True for rate-limit / quota / credit errors that warrant trying the next API key."""
+    status = getattr(exc, "status_code", None)
+    if status in (402, 429):
+        return True
+    err = str(exc).lower()
+    return any(marker in err for marker in _QUOTA_MARKERS)
+
+
+def _fallback_report(note: str) -> DamageReport:
+    """Generic report used when the vision model is unavailable; the local paint engine still runs."""
+    return DamageReport(
+        vehicle_summary="Customer vehicle (Nemotron fallback summary)",
+        overall_severity="moderate",
+        estimated_repair_hours="3 - 5 hours",
+        estimated_cost_range="$220 - $420",
+        repair_notes=f"Local repair applied ({note}).",
+        zones=[
+            DamageZone(
+                area="Exterior body",
+                damage_type="dent",
+                severity="moderate",
+                description="Detected surface dent and paint abrasion targeted for restoration.",
+            )
+        ],
+    )
+
+
 def _build_nemotron_prompt(caption: str) -> str:
     user_note = f"User caption: {caption}" if caption else ""
     return (
@@ -86,11 +117,14 @@ class NemotronRepairProvider(AIRepairProvider):
         or_model = self.settings.nemotron_vl_model
         if not or_model or or_model == NIM_NEMOTRON_VL_MODEL:
             or_model = OPENROUTER_NEMOTRON_VL_MODEL
+        nem_key = self.settings.nemotron_api_key.strip()
+        # An OpenRouter key placed in NEMOTRON_API_KEY is treated as one more OpenRouter key.
+        if nem_key.startswith("sk-or-") and nem_key not in or_keys:
+            or_keys = [*or_keys, nem_key]
         for k in or_keys:
             endpoints.append((k, or_base, or_model, True))
 
         # Direct NVIDIA NIM key
-        nem_key = self.settings.nemotron_api_key.strip()
         if nem_key and not nem_key.startswith("sk-or-"):
             endpoints.append((
                 nem_key,
@@ -181,22 +215,11 @@ class NemotronRepairProvider(AIRepairProvider):
             raw = resp.choices[0].message.content or "{}"
             return self._parse_report_json(raw)
         except Exception as exc:
+            # Quota/rate-limit errors must propagate so repair_car can rotate to the next key.
+            if _is_quota_error(exc):
+                raise
             logger.warning("Nemotron-VL inspection error: %s", exc)
-            return DamageReport(
-                vehicle_summary="Customer vehicle (Nemotron fallback summary)",
-                overall_severity="moderate",
-                estimated_repair_hours="3 - 5 hours",
-                estimated_cost_range="$220 - $420",
-                repair_notes=f"Local repair applied (Nemotron note: {str(exc)[:100]}).",
-                zones=[
-                    DamageZone(
-                        area="Exterior body",
-                        damage_type="dent",
-                        severity="moderate",
-                        description="Detected surface dent and paint abrasion targeted for restoration.",
-                    )
-                ],
-            )
+            return _fallback_report(f"Nemotron note: {str(exc)[:100]}")
 
     async def _search_repair_guidance(
         self,
@@ -266,14 +289,13 @@ class NemotronRepairProvider(AIRepairProvider):
                 logger.info("Used OpenRouter key #%d (...%s)", idx + 1, api_key[-8:])
                 break
             except Exception as exc:
-                err = str(exc).lower()
-                if any(x in err for x in ("429", "quota", "rate_limit", "daily", "insufficient")):
+                if _is_quota_error(exc):
                     logger.warning("Key #%d (...%s) quota hit — rotating to next key.", idx + 1, api_key[-8:])
                     continue
                 raise
 
         if damage_report is None:
-            damage_report = self._fallback_report("All keys exhausted")
+            damage_report = _fallback_report("all API keys hit their quota")
 
         if search_note:
             damage_report.repair_notes = f"{damage_report.repair_notes}\n\nWeb-Grounded Benchmark: {search_note}".strip()
