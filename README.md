@@ -15,7 +15,7 @@
   <img alt="Vite" src="https://img.shields.io/badge/Vite-5-646CFF?logo=vite&logoColor=white">
   <img alt="Tailwind" src="https://img.shields.io/badge/Tailwind-3-06B6D4?logo=tailwindcss&logoColor=white">
   <img alt="WhatsApp Cloud API" src="https://img.shields.io/badge/WhatsApp-Cloud%20API-25D366?logo=whatsapp&logoColor=white">
-  <img alt="Docker" src="https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white">
+  <img alt="Render" src="https://img.shields.io/badge/Deploy-Render-46E3B7?logo=render&logoColor=black">
 </p>
 
 ---
@@ -133,14 +133,29 @@ On Windows, `.\start.ps1` starts both servers at once.
 
 > With no API keys at all, the app runs fully offline on the demo engine.
 
-### Docker
+### Single-server mode
+
+Build the UI once and FastAPI serves both the UI and the API from one port:
 
 ```bash
-docker build -t spyne-dent-fix .
-docker run -p 8000:8000 --env-file backend/.env spyne-dent-fix
+cd frontend && npm run build
+cd ../backend && uv run uvicorn app.main:app --port 8000
 ```
 
-The image builds the React app and serves it from FastAPI at **http://localhost:8000**.
+Open **http://localhost:8000**.
+
+### Deploy to Render
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/harshgupta170704/spyne-project)
+
+The repo includes a [`render.yaml`](render.yaml) blueprint:
+
+1. In the Render dashboard, choose **New → Blueprint** and pick this repository (or click the button above).
+2. Fill in the API keys you have when prompted. Any you leave blank are skipped, and with none set the demo engine is used.
+3. Render builds the React UI, installs the backend, and serves the app at `https://<service-name>.onrender.com`.
+4. For WhatsApp, set the Meta callback URL to `https://<service-name>.onrender.com/api/webhook/whatsapp`. Use the `WHATSAPP_VERIFY_TOKEN` value Render generated (shown under the service's **Environment** tab).
+
+> **Free-plan limits:** the service sleeps after 15 minutes without traffic, so the first request after that takes about 50 seconds. The disk is wiped on every redeploy or restart, so the repair history and images are lost then. Attach a Render disk at `/app/backend/storage` (paid plans) if you need to keep them.
 
 ---
 
@@ -216,7 +231,7 @@ Interactive docs are at **http://localhost:8000/docs** while the backend is runn
 │       ├── api/client.ts
 │       └── components/          # WhatsAppSimulator, BeforeAfterSlider, DentMaskModal, ...
 ├── docs/hero.jpg
-├── Dockerfile
+├── render.yaml              # Render deploy config
 └── start.ps1
 ```
 

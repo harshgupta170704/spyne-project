@@ -1,0 +1,46 @@
+# Render Blueprint — https://render.com/docs/blueprint-spec
+# One plain Python web service: builds the React UI, then FastAPI serves both UI and API.
+# Values marked `sync: false` are prompted for during setup (leave blank to skip a provider).
+services:
+  - type: web
+    name: spyne-dent-fix
+    runtime: python
+    plan: free
+    buildCommand: >-
+      cd frontend && npm ci && npm run build &&
+      cd ../backend && pip install uv && uv sync --frozen --no-dev
+    startCommand: >-
+      cd backend && .venv/bin/uvicorn app.main:app
+      --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips='*'
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: AI_PROVIDER
+        value: auto
+      - key: AI_ALLOW_DEMO_FALLBACK
+        value: "true"
+      # Keeps memory under the free plan's 512 MB for large phone photos.
+      - key: MAX_IMAGE_DIMENSION
+        value: "2048"
+
+      # AI providers (any subset; with none set the offline demo engine is used)
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: QWEN_API_KEY
+        sync: false
+
+      # Meta WhatsApp Cloud API (optional — the web simulator works without these)
+      - key: WHATSAPP_VERIFY_TOKEN
+        generateValue: true
+      - key: WHATSAPP_APP_SECRET
+        sync: false
+      - key: WHATSAPP_ACCESS_TOKEN
+        sync: false
+      - key: WHATSAPP_PHONE_NUMBER_ID
+        sync: false
