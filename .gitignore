@@ -20,3 +20,6 @@ node_modules/
 frontend/dist/
 frontend/.vite/
 npm-debug.log*
+
+# Editor
+*.code-workspace
