@@ -9,6 +9,11 @@
 </p>
 
 <p align="center">
+  <a href="https://spyne-dent-fix.onrender.com"><b>🚀 Live demo → spyne-dent-fix.onrender.com</b></a><br>
+  <sub>Free hosting: the first load after a quiet period takes ~50 seconds to wake up.</sub>
+</p>
+
+<p align="center">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.12+-3776AB?logo=python&logoColor=white">
   <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white">
   <img alt="React" src="https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black">
