@@ -1,4 +1,4 @@
-"""Provider router handling auto selection, explicit overrides, and graceful demo fallback."""
+"""Provider router — auto-selects across Nemotron, Gemini, OpenAI, Qwen, Demo."""
 
 import logging
 
@@ -7,46 +7,50 @@ from app.schemas import ProviderPreference, RepairMode
 from app.services.ai.base import AIRepairProvider, RepairResult
 from app.services.ai.demo_provider import DemoRepairProvider
 from app.services.ai.gemini_provider import GeminiRepairProvider
+from app.services.ai.nemotron_provider import NemotronRepairProvider
 from app.services.ai.openai_provider import OpenAIRepairProvider
-
+from app.services.ai.qwen_provider import QwenRepairProvider
 
 logger = logging.getLogger(__name__)
 
 
 class RepairRouter:
-    """Routes dent-repair requests across configured AI backends."""
-
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.preference = ProviderPreference(settings.ai_provider)
         self.providers: dict[str, AIRepairProvider] = {
             "gemini": GeminiRepairProvider(settings),
             "openai": OpenAIRepairProvider(settings),
+            "qwen": QwenRepairProvider(settings),
+            "nemotron": NemotronRepairProvider(settings),
             "demo": DemoRepairProvider(settings),
         }
 
     def _ordered_candidates(self, requested: ProviderPreference) -> list[AIRepairProvider]:
         if requested == ProviderPreference.DEMO:
             return [self.providers["demo"]]
-
         if requested == ProviderPreference.GEMINI:
-            order = [self.providers["gemini"]]
-            if self.settings.ai_allow_demo_fallback:
-                order.append(self.providers["demo"])
-            return order
-
+            return [self.providers["gemini"]] + (
+                [self.providers["demo"]] if self.settings.ai_allow_demo_fallback else []
+            )
         if requested == ProviderPreference.OPENAI:
-            order = [self.providers["openai"]]
-            if self.settings.ai_allow_demo_fallback:
-                order.append(self.providers["demo"])
-            return order
-
-        # AUTO mode: prefer configured Gemini -> configured OpenAI -> Demo
-        candidates: list[AIRepairProvider] = []
-        for name in ("gemini", "openai"):
-            provider = self.providers[name]
-            if provider.is_configured():
-                candidates.append(provider)
+            return [self.providers["openai"]] + (
+                [self.providers["demo"]] if self.settings.ai_allow_demo_fallback else []
+            )
+        if requested == ProviderPreference.QWEN:
+            return [self.providers["qwen"]] + (
+                [self.providers["demo"]] if self.settings.ai_allow_demo_fallback else []
+            )
+        if requested == ProviderPreference.NEMOTRON:
+            return [self.providers["nemotron"]] + (
+                [self.providers["demo"]] if self.settings.ai_allow_demo_fallback else []
+            )
+        # AUTO: Nemotron → Gemini → Qwen → OpenAI → Demo
+        candidates: list[AIRepairProvider] = [
+            self.providers[name]
+            for name in ("nemotron", "gemini", "qwen", "openai")
+            if self.providers[name].is_configured()
+        ]
         candidates.append(self.providers["demo"])
         return candidates
 
@@ -76,9 +80,9 @@ class RepairRouter:
                     mask_bytes=mask_bytes,
                 )
             except Exception as exc:
-                logger.warning("Provider '%s' failed (%s); checking next fallback.", provider.name, exc)
+                logger.warning("Provider '%s' failed: %s — trying next.", provider.name, exc)
                 last_error = exc
 
-        if last_error is not None:
+        if last_error:
             raise last_error
-        raise RuntimeError(f"Requested provider '{requested.value}' is not configured.")
+        raise RuntimeError(f"No provider available for '{requested.value}'.")

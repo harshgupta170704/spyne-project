@@ -12,10 +12,12 @@ interface WebhookInspectorProps {
 }
 
 const PROVIDERS: { id: ProviderPreference; label: string; desc: string }[] = [
-  { id: "auto", label: "Auto Router", desc: "Gemini -> OpenAI -> Demo" },
-  { id: "gemini", label: "Google Gemini", desc: "google-genai Image Edit" },
-  { id: "openai", label: "OpenAI", desc: "gpt-image-1.5 Edit" },
-  { id: "demo", label: "Local Demo", desc: "Offline samples + filter" },
+  { id: "auto", label: "Auto Router", desc: "Nemotron -> Gemini -> Qwen -> OpenAI -> Demo" },
+  { id: "gemini", label: "Google Gemini", desc: "Gemini Vision + Search + Image Edit" },
+  { id: "nemotron", label: "NVIDIA Nemotron", desc: "Nemotron-VL Inspection + Local Fill" },
+  { id: "openai", label: "OpenAI", desc: "gpt-4o-mini + gpt-image-1.5" },
+  { id: "qwen", label: "Alibaba Qwen", desc: "Qwen-VL Inspection + Local Fill" },
+  { id: "demo", label: "Local Demo", desc: "Offline samples + HSV Paint Fill" },
 ];
 
 export function WebhookInspector({
@@ -97,6 +99,11 @@ export function WebhookInspector({
               label="OpenAI API Key"
               configured={Boolean(providerStatus?.openai_configured)}
               detail={providerStatus?.openai_image_model || "gpt-image-1.5"}
+            />
+            <StatusBadge
+              label="NVIDIA Nemotron Key"
+              configured={Boolean(providerStatus?.nemotron_configured)}
+              detail="nemotron-3.5-super-vl"
             />
             <StatusBadge
               label="WhatsApp Cloud API"

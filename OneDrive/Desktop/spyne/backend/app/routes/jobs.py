@@ -45,6 +45,8 @@ async def get_provider_status(request: Request) -> ProviderStatusResponse:
         gemini_image_model=settings.gemini_image_model,
         openai_configured=settings.openai_configured,
         openai_image_model=settings.openai_image_model,
+        qwen_configured=settings.qwen_configured,
+        nemotron_configured=settings.nemotron_configured,
         whatsapp_outbound_configured=settings.whatsapp_outbound_configured,
         whatsapp_signature_enforced=bool(settings.whatsapp_app_secret.strip()) or not settings.whatsapp_allow_unsigned_local,
         whatsapp_graph_version=settings.whatsapp_graph_version,

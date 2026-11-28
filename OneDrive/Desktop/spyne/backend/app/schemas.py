@@ -16,6 +16,8 @@ class ProviderPreference(str, Enum):
     AUTO = "auto"
     GEMINI = "gemini"
     OPENAI = "openai"
+    QWEN = "qwen"
+    NEMOTRON = "nemotron"
     DEMO = "demo"
 
 
@@ -94,6 +96,8 @@ class ProviderStatusResponse(BaseModel):
     gemini_image_model: str
     openai_configured: bool
     openai_image_model: str
+    qwen_configured: bool = False
+    nemotron_configured: bool = False
     whatsapp_outbound_configured: bool
     whatsapp_signature_enforced: bool
     whatsapp_graph_version: str

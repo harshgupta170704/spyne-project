@@ -12,8 +12,6 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 class Settings(BaseSettings):
-    """Typed runtime settings for the Spyne WhatsApp dent-repair application."""
-
     model_config = SettingsConfigDict(
         env_file=str(BASE_DIR / ".env"),
         env_file_encoding="utf-8",
@@ -27,16 +25,34 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     # AI provider routing
-    ai_provider: Literal["auto", "gemini", "openai", "demo"] = "auto"
+    ai_provider: Literal["auto", "gemini", "openai", "qwen", "nemotron", "demo"] = "auto"
     ai_allow_demo_fallback: bool = True
 
+    # Google Gemini
     gemini_api_key: str = ""
     gemini_vision_model: str = "gemini-2.5-flash"
     gemini_image_model: str = "gemini-2.5-flash-image"
 
+    # OpenAI
     openai_api_key: str = ""
     openai_vision_model: str = "gpt-4o-mini"
     openai_image_model: str = "gpt-image-1.5"
+
+    # Qwen (Alibaba DashScope)
+    qwen_api_key: str = ""
+    qwen_base_url: str = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    qwen_vl_model: str = "qwen-vl-max"
+    qwen_text_model: str = "qwen-plus"
+
+    # OpenRouter (supports NVIDIA Nemotron VL free + Web Search + Image Edit when funded)
+    openrouter_api_key: str = ""
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+
+    # NVIDIA Nemotron (direct NIM nvapi-... or via OpenRouter sk-or-v1-...)
+    nemotron_api_key: str = ""
+    nemotron_base_url: str = "https://integrate.api.nvidia.com/v1"
+    nemotron_vl_model: str = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    nemotron_text_model: str = "nvidia/nemotron-3-ultra-550b-a55b"
 
     # Meta WhatsApp Cloud API
     whatsapp_graph_version: str = "v26.0"
@@ -46,7 +62,7 @@ class Settings(BaseSettings):
     whatsapp_phone_number_id: str = ""
     whatsapp_allow_unsigned_local: bool = True
 
-    # Media & storage limits
+    # Media & storage
     max_image_bytes: int = 10 * 1024 * 1024
     max_image_dimension: int = 4096
     storage_dir: Path = Field(default_factory=lambda: BASE_DIR / "storage")
@@ -55,7 +71,7 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     @property
     def whatsapp_outbound_configured(self) -> bool:
@@ -69,8 +85,15 @@ class Settings(BaseSettings):
     def openai_configured(self) -> bool:
         return bool(self.openai_api_key.strip())
 
+    @property
+    def qwen_configured(self) -> bool:
+        return bool(self.qwen_api_key.strip())
+
+    @property
+    def nemotron_configured(self) -> bool:
+        return bool(self.nemotron_api_key.strip() or self.openrouter_api_key.strip())
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    """Return cached settings instance."""
     return Settings()

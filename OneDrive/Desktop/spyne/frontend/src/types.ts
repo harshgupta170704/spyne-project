@@ -1,5 +1,5 @@
 export type RepairMode = "dent_only" | "showroom" | "full_detail";
-export type ProviderPreference = "auto" | "gemini" | "openai" | "demo";
+export type ProviderPreference = "auto" | "gemini" | "openai" | "qwen" | "nemotron" | "demo";
 export type JobStatus = "pending" | "inspecting" | "repairing" | "completed" | "failed";
 
 export interface DamageZone {
@@ -69,6 +69,8 @@ export interface ProviderStatus {
   gemini_image_model: string;
   openai_configured: boolean;
   openai_image_model: string;
+  qwen_configured?: boolean;
+  nemotron_configured?: boolean;
   whatsapp_outbound_configured: boolean;
   whatsapp_signature_enforced: boolean;
   whatsapp_graph_version: string;

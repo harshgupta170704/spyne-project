@@ -61,11 +61,15 @@ export function App() {
 
   const engineLabel = providerStatus
     ? providerStatus.active_preference === "auto"
-      ? providerStatus.gemini_configured
-        ? "Auto · Gemini Ready"
-        : providerStatus.openai_configured
-          ? "Auto · OpenAI Ready"
-          : "Auto · Demo Engine"
+      ? providerStatus.nemotron_configured
+        ? "Auto · Nemotron Ready"
+        : providerStatus.gemini_configured
+          ? "Auto · Gemini Ready"
+          : providerStatus.qwen_configured
+            ? "Auto · Qwen Ready"
+            : providerStatus.openai_configured
+              ? "Auto · OpenAI Ready"
+              : "Auto · Demo Engine"
       : `${providerStatus.active_preference.toUpperCase()} Mode`
     : "Connecting...";
 
