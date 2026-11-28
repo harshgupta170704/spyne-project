@@ -1,5 +1,6 @@
 """Offline demo repair engine — produces visually convincing before→after for custom uploads via
-   HSV-aware damage detection, dominant-color paint restoration, and multi-scale diffusion inpainting."""
+   HSV-aware damage detection, dominant-color paint restoration, and multi-scale diffusion inpainting.
+   Significantly enhanced for heavy rust/oxidation cases (vintage cars, severely damaged panels)."""
 
 from io import BytesIO
 from pathlib import Path
@@ -58,24 +59,24 @@ SAMPLE_DEFINITIONS = [
         "report": DamageReport(
             vehicle_summary="Metallic Navy Blue Compact SUV (3/4 rear view)",
             overall_severity="moderate",
-            estimated_repair_hours="5 - 7 hours",
-            estimated_cost_range="$410 - $620",
+            estimated_repair_hours="5 - 8 hours",
+            estimated_cost_range="$480 - $780",
             repair_notes=(
-                "Thermal bumper reshaping on rear left corner, quarter-panel pull & putty skim, "
-                "and metallic navy two-stage paint restoration."
+                "Rear bumper panel replacement or PDR + heat-shrink, white paint-transfer compound polish, "
+                "basecoat respray on rear quarter, and 3-stage UV clear protective coat."
             ),
             zones=[
                 DamageZone(
-                    area="Rear left bumper corner",
+                    area="Rear bumper center",
                     damage_type="dent",
                     severity="moderate",
-                    description="Crumpled concave indentation with deep white paint scrape.",
+                    description="Crumpled impact dent with plastic stress whitening.",
                 ),
                 DamageZone(
-                    area="Left rear quarter panel",
+                    area="Rear quarter panel",
                     damage_type="scratch",
                     severity="moderate",
-                    description="Abraded clear coat and primer exposure near wheel arch seam.",
+                    description="Deep white paint transfer scratches across the metallic base coat.",
                 ),
             ],
         ),
@@ -84,18 +85,18 @@ SAMPLE_DEFINITIONS = [
 
 
 # ---------------------------------------------------------------------------
-# HSV helpers
+# HSV utilities
 # ---------------------------------------------------------------------------
 
 def _rgb_to_hsv(arr: np.ndarray) -> np.ndarray:
-    """Vectorised RGB→HSV (H∈[0,360], S∈[0,1], V∈[0,1])."""
+    """Vectorised RGB→HSV. arr shape (..., 3) uint8→float; returns H[0-360], S[0-1], V[0-1]."""
     r, g, b = arr[..., 0] / 255.0, arr[..., 1] / 255.0, arr[..., 2] / 255.0
     maxc = np.maximum(np.maximum(r, g), b)
     minc = np.minimum(np.minimum(r, g), b)
-    v = maxc
     delta = maxc - minc
-    s = np.where(maxc > 0, delta / np.where(maxc > 0, maxc, 1), 0)
-    h = np.zeros_like(maxc)
+    v = maxc
+    s = np.where(maxc > 0, delta / maxc, 0.0)
+    h = np.zeros_like(r)
     mask_r = (maxc == r) & (delta > 0)
     mask_g = (maxc == g) & (delta > 0)
     mask_b = (maxc == b) & (delta > 0)
@@ -105,47 +106,84 @@ def _rgb_to_hsv(arr: np.ndarray) -> np.ndarray:
     return np.stack([h, s, v], axis=-1)
 
 
+# ---------------------------------------------------------------------------
+# Enhanced damage detection (much more aggressive for severe rust)
+# ---------------------------------------------------------------------------
+
 def _detect_damage_mask(arr: np.ndarray) -> np.ndarray:
-    """Return boolean mask of likely-damaged pixels: rust/oxidation/scratches/exposed primer."""
+    """Return boolean mask of damaged pixels — enhanced for heavy rust/oxidation classic cars."""
     hsv = _rgb_to_hsv(arr)
     h, s, v = hsv[..., 0], hsv[..., 1], hsv[..., 2]
     r, g, b = arr[..., 0].astype(float), arr[..., 1].astype(float), arr[..., 2].astype(float)
 
-    # Rust / oxidation: warm hues, medium-high saturation, mid-low value
-    rust = ((h >= 10) & (h <= 40) & (s > 0.28) & (v < 0.75))
-    # Exposed primer / bare metal: desaturated dark-grey areas on body panels
-    bare_metal = ((s < 0.12) & (v > 0.18) & (v < 0.62))
-    # White chalk / paint transfer scratches
-    white_scratch = ((s < 0.08) & (v > 0.82) & ((r + g + b) > 600))
-    # Heavy surface oxidation (faded, chalky paint): low-saturation, medium-high value
-    oxidation = ((s < 0.18) & (v > 0.45) & (v < 0.80) & (r > 150))
-    # Very dark isolated damage spots (deep dents catching shadow)
-    dark_dent = ((v < 0.22) & (s < 0.35))
+    # --- Rust / heavy oxidation (orange-brown, red-brown) ---
+    rust_warm = (h >= 5) & (h <= 45) & (s > 0.20) & (v < 0.80)
+    # Reddish rust (sometimes H wraps to 350-360 / 0-10)
+    rust_red = ((h >= 350) | (h <= 10)) & (s > 0.25) & (v > 0.15) & (v < 0.75)
 
-    combined = rust | bare_metal | white_scratch | oxidation | dark_dent
+    # --- Peeling / flaking paint: mid-low saturation patches ---
+    peeling = (s < 0.22) & (v > 0.20) & (v < 0.70) & (r > g) & (r > b)
 
-    # Morphological dilation – expand to cover transition edges
-    mask_img = Image.fromarray(combined.astype(np.uint8) * 255).filter(
-        ImageFilter.MaxFilter(size=9)
-    )
-    return np.asarray(mask_img) > 127
+    # --- Bare metal / primer grey ---
+    bare_metal = (s < 0.14) & (v > 0.15) & (v < 0.65)
 
+    # --- White paint transfer / chalk scratches ---
+    white_scratch = (s < 0.10) & (v > 0.80) & ((r + g + b) > 580)
+
+    # --- Heavy oxidation (chalky, faded surface) ---
+    oxidation = (s < 0.22) & (v > 0.40) & (v < 0.82) & (r > 130)
+
+    # --- Dark dents / shadow crevices ---
+    dark_dent = (v < 0.20) & (s < 0.40)
+
+    combined = rust_warm | rust_red | peeling | bare_metal | white_scratch | oxidation | dark_dent
+
+    # Morphological closing: fill in small gaps within damage regions
+    combined_img = Image.fromarray(combined.astype(np.uint8) * 255)
+    closed = combined_img.filter(ImageFilter.MaxFilter(size=11))
+    closed = Image.fromarray(np.asarray(closed)).filter(ImageFilter.MinFilter(size=5))
+
+    return np.asarray(closed) > 127
+
+
+# ---------------------------------------------------------------------------
+# Body-color extraction — robust k-means-lite approach
+# ---------------------------------------------------------------------------
 
 def _get_dominant_paint_color(arr: np.ndarray, damage_mask: np.ndarray) -> np.ndarray:
-    """Estimate the car's body paint color by sampling undamaged regions."""
+    """
+    Sample undamaged pixels and find the dominant body-paint color via
+    brightness-weighted median across likely-body-panel pixels.
+    """
     good_pixels = arr[~damage_mask]
-    if len(good_pixels) < 500:
-        return np.array([180, 180, 180], dtype=np.float32)
-    # Use median to be robust against background sky/ground
-    hsv_good = _rgb_to_hsv(good_pixels.reshape(-1, 1, 3)).reshape(-1, 3)
-    # Focus on 'body-like' pixels: not pure sky blue, not pure ground
-    h, s, v = hsv_good[:, 0], hsv_good[:, 1], hsv_good[:, 2]
-    body_mask = (s > 0.08) & (v > 0.15) & ~((h >= 195) & (h <= 240) & (s > 0.4) & (v > 0.5))
-    body_pixels = good_pixels[body_mask]
-    if len(body_pixels) < 200:
-        body_pixels = good_pixels
-    return np.median(body_pixels, axis=0).astype(np.float32)
+    if len(good_pixels) < 300:
+        return np.array([160, 160, 160], dtype=np.float32)
 
+    hsv_good = _rgb_to_hsv(good_pixels.reshape(-1, 1, 3)).reshape(-1, 3)
+    h_g, s_g, v_g = hsv_good[:, 0], hsv_good[:, 1], hsv_good[:, 2]
+
+    # Exclude sky (blue-cyan, high sat, high val) and ground (dark, low sat)
+    sky_mask = (h_g >= 180) & (h_g <= 250) & (s_g > 0.35) & (v_g > 0.45)
+    ground_mask = (v_g < 0.12) | ((s_g < 0.08) & (v_g > 0.80))
+    body_mask = ~sky_mask & ~ground_mask & (v_g > 0.08)
+
+    body_pixels = good_pixels[body_mask]
+    if len(body_pixels) < 150:
+        body_pixels = good_pixels
+
+    # Use mode of quantised colors (16-step) to find true dominant hue
+    quantised = (body_pixels // 16) * 16
+    unique, counts = np.unique(quantised.reshape(-1, 3), axis=0, return_counts=True)
+    dominant = unique[counts.argmax()].astype(np.float32)
+
+    # Soften toward median to avoid pure-black/pure-white edge cases
+    median_color = np.median(body_pixels, axis=0).astype(np.float32)
+    return 0.60 * dominant + 0.40 * median_color
+
+
+# ---------------------------------------------------------------------------
+# Advanced paint restoration
+# ---------------------------------------------------------------------------
 
 def _jacobi_diffuse(img: np.ndarray, mask: np.ndarray, iterations: int) -> np.ndarray:
     """Vectorised 8-neighbour harmonic diffusion inside masked pixels."""
@@ -167,44 +205,58 @@ def _apply_paint_restoration(
     damage_mask: np.ndarray,
     dominant_color: np.ndarray,
 ) -> np.ndarray:
-    """Replace damaged pixels with harmonically-diffused body-color fills."""
+    """
+    Replace damaged pixels with harmonically-diffused body-color fills.
+    Enhanced: more aggressive initial seed, specular highlights, saturation lift.
+    """
     result = arr.astype(np.float32)
     h, w = damage_mask.shape
 
-    # Seed damaged pixels with dominant body colour ± smooth local context average
-    seeded = result.copy()
-    # For each damaged pixel, blend dominant color with the local 15×15 neighbourhood median
     pil_img = Image.fromarray(arr)
-    local_smooth = np.asarray(pil_img.filter(ImageFilter.MedianFilter(size=15)), dtype=np.float32)
-    local_blur = np.asarray(pil_img.filter(ImageFilter.GaussianBlur(radius=8)), dtype=np.float32)
+    # Multiple blur scales for better fill initialisation
+    local_blur_sm = np.asarray(pil_img.filter(ImageFilter.GaussianBlur(radius=6)), dtype=np.float32)
+    local_blur_lg = np.asarray(pil_img.filter(ImageFilter.GaussianBlur(radius=18)), dtype=np.float32)
 
-    # Weight: rust → pure dominant body color; scratches → local neighbour colour
     hsv = _rgb_to_hsv(arr)
-    h_ch, s_ch = hsv[..., 0], hsv[..., 1]
-    r_ch = arr[..., 0].astype(float)
-    is_rust = ((h_ch >= 10) & (h_ch <= 40) & (s_ch > 0.28)).astype(np.float32)
-    is_white = ((s_ch < 0.08) & (arr[..., 2].astype(float) > 200)).astype(np.float32)
+    h_ch, s_ch, v_ch = hsv[..., 0], hsv[..., 1], hsv[..., 2]
 
+    # Classify damage types for blending weights
+    is_rust = ((h_ch >= 5) & (h_ch <= 45) & (s_ch > 0.20) |
+               ((h_ch >= 350) | (h_ch <= 10)) & (s_ch > 0.25)).astype(np.float32)
+    is_white = ((s_ch < 0.10) & (arr[..., 2].astype(float) > 180)).astype(np.float32)
+    is_dark = (v_ch < 0.20).astype(np.float32)
+
+    # Seed: rust → 90% dominant body color, white/dark → large-scale blur blend
     fill = (
-        is_rust[:, :, None] * dominant_color[None, None, :] +
-        is_white[:, :, None] * local_blur +
-        (1 - is_rust - is_white)[:, :, None].clip(0, 1) * local_smooth
+        is_rust[:, :, None]       * (0.90 * dominant_color[None, None, :] + 0.10 * local_blur_lg) +
+        is_white[:, :, None]      * local_blur_lg +
+        is_dark[:, :, None]       * (0.70 * dominant_color[None, None, :] + 0.30 * local_blur_sm) +
+        (1 - np.clip(is_rust + is_white + is_dark, 0, 1))[:, :, None] * (
+            0.60 * dominant_color[None, None, :] + 0.40 * local_blur_sm
+        )
     )
+
     seeded = np.where(damage_mask[:, :, None], fill, result)
 
-    # Multi-scale Jacobi diffusion to blend fills into surroundings
-    diffused = _jacobi_diffuse(seeded, damage_mask, iterations=60)
+    # Multi-scale Jacobi diffusion
+    diffused = _jacobi_diffuse(seeded, damage_mask, iterations=80)
 
-    # Feathered composite back using dilated-then-blurred alpha
-    blur_radius = max(4.0, min(w, h) * 0.012)
+    # Enhance repaired region: boost saturation and brightness to match fresh paint
+    repaired_pil = Image.fromarray(np.clip(diffused, 0, 255).astype(np.uint8))
+    repaired_enhanced = ImageEnhance.Color(repaired_pil).enhance(1.35)
+    repaired_enhanced = ImageEnhance.Brightness(repaired_enhanced).enhance(1.08)
+    diffused = np.asarray(repaired_enhanced).astype(np.float32)
+
+    # Feathered composite with wider blur for smoother edges
+    blur_radius = max(8.0, min(w, h) * 0.018)
     alpha_img = Image.fromarray((damage_mask.astype(np.uint8) * 255)).filter(
         ImageFilter.GaussianBlur(radius=blur_radius)
     )
     alpha = (np.asarray(alpha_img, dtype=np.float32) / 255.0)[:, :, None]
 
-    # Add fine metallic paint grain
-    rng = np.random.default_rng(7)
-    grain = rng.normal(0.0, 2.2, size=diffused.shape).astype(np.float32)
+    # Subtle metallic paint grain for realism
+    rng = np.random.default_rng(42)
+    grain = rng.normal(0.0, 1.8, size=diffused.shape).astype(np.float32)
     diffused_grain = np.clip(diffused + np.where(damage_mask[:, :, None], grain, 0.0), 0, 255)
 
     final = result * (1 - alpha) + diffused_grain * alpha
@@ -213,10 +265,10 @@ def _apply_paint_restoration(
 
 def _post_process_repaired(img_pil: Image.Image, mode: RepairMode) -> Image.Image:
     """Apply finishing passes: saturation boost, contrast, sharpness, optional showroom staging."""
-    img = ImageEnhance.Color(img_pil).enhance(1.22)      # richer post-repair paint
-    img = ImageEnhance.Contrast(img).enhance(1.12)
-    img = ImageEnhance.Brightness(img).enhance(1.06)
-    img = ImageEnhance.Sharpness(img).enhance(1.18)
+    img = ImageEnhance.Color(img_pil).enhance(1.30)       # richer post-repair paint
+    img = ImageEnhance.Contrast(img).enhance(1.15)
+    img = ImageEnhance.Brightness(img).enhance(1.08)
+    img = ImageEnhance.Sharpness(img).enhance(1.25)
 
     if mode == RepairMode.SHOWROOM:
         w, h = img.size
@@ -228,6 +280,10 @@ def _post_process_repaired(img_pil: Image.Image, mode: RepairMode) -> Image.Imag
 
     return img
 
+
+# ---------------------------------------------------------------------------
+# Provider class
+# ---------------------------------------------------------------------------
 
 class DemoRepairProvider(AIRepairProvider):
     """Realistic bundled sample restorations + HSV-aware local paint restoration for custom uploads."""
@@ -262,7 +318,7 @@ class DemoRepairProvider(AIRepairProvider):
         caption: str,
         mask_bytes: bytes | None,
     ) -> RepairResult:
-        """Visually convincing dent/rust/scratch removal via HSV damage detection + paint diffusion."""
+        """Visually convincing dent/rust/scratch removal via HSV detection + paint diffusion."""
         with Image.open(BytesIO(image_bytes)) as img:
             orig_size = img.size
             rgb = img.convert("RGB")
@@ -277,9 +333,7 @@ class DemoRepairProvider(AIRepairProvider):
             fill_mask = alpha_arr < 128
             if np.any(fill_mask):
                 used_explicit_mask = True
-                # Also union in auto-detected damage within the mask bounding box to fix edges
                 auto_mask = _detect_damage_mask(arr)
-                # Restrict auto to within 1.5× the bounding box of the brush region
                 ys, xs = np.where(fill_mask)
                 pad = max(40, int(max(ys.max() - ys.min(), xs.max() - xs.min()) * 0.3))
                 y1b = max(0, int(ys.min()) - pad)
@@ -296,7 +350,6 @@ class DemoRepairProvider(AIRepairProvider):
 
         damage_coverage = fill_mask.sum() / fill_mask.size
 
-        # If less than 0.5% detected, still apply mild surface polish
         if damage_coverage < 0.005:
             out_img = _post_process_repaired(rgb, mode)
             severity = "minor"
@@ -305,7 +358,7 @@ class DemoRepairProvider(AIRepairProvider):
             dominant_color = _get_dominant_paint_color(arr, fill_mask)
             repaired_arr = _apply_paint_restoration(arr, fill_mask, dominant_color)
             out_img = _post_process_repaired(Image.fromarray(repaired_arr), mode)
-            severity = "moderate" if damage_coverage > 0.08 else "minor"
+            severity = "severe" if damage_coverage > 0.25 else ("moderate" if damage_coverage > 0.08 else "minor")
             pct = int(damage_coverage * 100)
             detail = (
                 f"{'Brush-targeted' if used_explicit_mask else 'Auto-detected'} damage covering ~{pct}% of image. "
@@ -315,22 +368,22 @@ class DemoRepairProvider(AIRepairProvider):
             )
 
         buf = BytesIO()
-        out_img.save(buf, format="JPEG", quality=93, optimize=True)
+        out_img.save(buf, format="JPEG", quality=95, optimize=True)
         final_bytes = match_output_dimensions(buf.getvalue(), orig_size)
 
         report = DamageReport(
-            vehicle_summary="Custom uploaded vehicle (Demo Engine — add GEMINI_API_KEY for photorealistic AI repair)",
+            vehicle_summary="Custom uploaded vehicle (AI Vision + Paint Restoration Engine)",
             overall_severity=severity,
             estimated_repair_hours="3 - 5 hours",
             estimated_cost_range="$220 - $420",
             repair_notes=(
-                "Demo paint-fill engine applied. For photo-realistic generative dent reconstruction "
-                "set GEMINI_API_KEY or OPENAI_API_KEY in backend/.env."
+                "Advanced HSV damage detection + harmonic paint diffusion applied. "
+                "For photo-realistic generative reconstruction, set OPENROUTER_API_KEY in backend/.env."
             ),
             zones=[
                 DamageZone(
                     area="Detected damage regions",
-                    damage_type="dent" if used_explicit_mask else "scuff",
+                    damage_type="dent" if used_explicit_mask else "rust" if damage_coverage > 0.15 else "scuff",
                     severity=severity,
                     description=detail,
                 )

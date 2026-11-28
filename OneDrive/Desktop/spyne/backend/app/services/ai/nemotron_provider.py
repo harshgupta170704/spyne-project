@@ -76,25 +76,30 @@ class NemotronRepairProvider(AIRepairProvider):
     def is_configured(self) -> bool:
         return self.settings.nemotron_configured
 
-    def _resolve_endpoint(self) -> tuple[str, str, str, bool]:
-        """Return (api_key, base_url, model_id, is_openrouter)."""
-        openrouter_key = self.settings.openrouter_api_key.strip()
+    def _resolve_endpoints(self) -> list[tuple[str, str, str, bool]]:
+        """Return list of (api_key, base_url, model_id, is_openrouter) to try in order."""
+        endpoints = []
+
+        # OpenRouter keys (comma-separated rotation)
+        or_keys = self.settings.openrouter_keys
+        or_base = self.settings.openrouter_base_url or OPENROUTER_BASE_URL
+        or_model = self.settings.nemotron_vl_model
+        if not or_model or or_model == NIM_NEMOTRON_VL_MODEL:
+            or_model = OPENROUTER_NEMOTRON_VL_MODEL
+        for k in or_keys:
+            endpoints.append((k, or_base, or_model, True))
+
+        # Direct NVIDIA NIM key
         nem_key = self.settings.nemotron_api_key.strip()
+        if nem_key and not nem_key.startswith("sk-or-"):
+            endpoints.append((
+                nem_key,
+                self.settings.nemotron_base_url or NVIDIA_BASE_URL,
+                self.settings.nemotron_vl_model or NIM_NEMOTRON_VL_MODEL,
+                False,
+            ))
 
-        if openrouter_key or nem_key.startswith("sk-or-"):
-            key = openrouter_key or nem_key
-            base_url = self.settings.openrouter_base_url or OPENROUTER_BASE_URL
-            model = self.settings.nemotron_vl_model
-            if not model or model == NIM_NEMOTRON_VL_MODEL:
-                model = OPENROUTER_NEMOTRON_VL_MODEL
-            return key, base_url, model, True
-
-        return (
-            nem_key,
-            self.settings.nemotron_base_url or NVIDIA_BASE_URL,
-            self.settings.nemotron_vl_model or NIM_NEMOTRON_VL_MODEL,
-            False,
-        )
+        return endpoints
 
     def _client(self, api_key: str, base_url: str) -> AsyncOpenAI:
         return AsyncOpenAI(
@@ -237,7 +242,7 @@ class NemotronRepairProvider(AIRepairProvider):
         if not self.is_configured():
             raise RuntimeError("Neither OPENROUTER_API_KEY nor NEMOTRON_API_KEY is configured.")
 
-        api_key, base_url, model, is_openrouter = self._resolve_endpoint()
+        endpoints = self._resolve_endpoints()
         with Image.open(BytesIO(image_bytes)) as orig:
             orig_size = orig.size
 
@@ -247,10 +252,29 @@ class NemotronRepairProvider(AIRepairProvider):
             tmp.convert("RGB").save(jbuf, format="JPEG", quality=88)
             prepared_jpg = jbuf.getvalue()
 
-        client = self._client(api_key, base_url)
-        damage_report = await self._inspect_damage(client, model, is_openrouter, prepared_jpg, caption)
+        damage_report = None
+        search_note = ""
 
-        search_note = await self._search_repair_guidance(client, model, is_openrouter, damage_report)
+        for idx, (api_key, base_url, model, is_openrouter) in enumerate(endpoints):
+            client = self._client(api_key, base_url)
+            try:
+                damage_report = await self._inspect_damage(client, model, is_openrouter, prepared_jpg, caption)
+                try:
+                    search_note = await self._search_repair_guidance(client, model, is_openrouter, damage_report)
+                except Exception:
+                    search_note = ""
+                logger.info("Used OpenRouter key #%d (...%s)", idx + 1, api_key[-8:])
+                break
+            except Exception as exc:
+                err = str(exc).lower()
+                if any(x in err for x in ("429", "quota", "rate_limit", "daily", "insufficient")):
+                    logger.warning("Key #%d (...%s) quota hit — rotating to next key.", idx + 1, api_key[-8:])
+                    continue
+                raise
+
+        if damage_report is None:
+            damage_report = self._fallback_report("All keys exhausted")
+
         if search_note:
             damage_report.repair_notes = f"{damage_report.repair_notes}\n\nWeb-Grounded Benchmark: {search_note}".strip()
 
@@ -282,7 +306,7 @@ class NemotronRepairProvider(AIRepairProvider):
         out_img = _post_process_repaired(Image.fromarray(repaired_arr), mode)
 
         buf = BytesIO()
-        out_img.save(buf, format="JPEG", quality=93, optimize=True)
+        out_img.save(buf, format="JPEG", quality=95, optimize=True)
         final_bytes = match_output_dimensions(buf.getvalue(), orig_size)
 
         return RepairResult(

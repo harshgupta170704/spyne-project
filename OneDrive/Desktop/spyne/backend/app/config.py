@@ -45,8 +45,17 @@ class Settings(BaseSettings):
     qwen_text_model: str = "qwen-plus"
 
     # OpenRouter (supports NVIDIA Nemotron VL free + Web Search + Image Edit when funded)
+    # Supports comma-separated keys for automatic rotation: key1,key2,key3
     openrouter_api_key: str = ""
     openrouter_base_url: str = "https://openrouter.ai/api/v1"
+
+    @property
+    def openrouter_keys(self) -> list[str]:
+        """Return all OpenRouter keys as a list (supports comma-separated rotation)."""
+        raw = self.openrouter_api_key.strip()
+        if not raw:
+            return []
+        return [k.strip() for k in raw.split(",") if k.strip()]
 
     # NVIDIA Nemotron (direct NIM nvapi-... or via OpenRouter sk-or-v1-...)
     nemotron_api_key: str = ""
